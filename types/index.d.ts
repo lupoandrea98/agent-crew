@@ -10,6 +10,10 @@ export type AgentRow = {
   calls: number
   plan: PlanStatus[]
   slot: number
+  /** Token in entrata della richiesta (non in cache + scritti in cache). */
+  tokensIn: number
+  /** Token generati nella richiesta. */
+  tokensOut: number
 }
 
 export type FileTouch = {

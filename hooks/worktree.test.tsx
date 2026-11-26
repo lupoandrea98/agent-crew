@@ -1,7 +1,20 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { AgentRow, FileTouch } from '../types'
-import { applyPlan, deletedPaths, deletedTargets, diffLines, progress, relPath, touch, treeRows } from './worktree'
+import {
+  activeFiles,
+  applyPlan,
+  deletedPaths,
+  deletedTargets,
+  diffLines,
+  formatTokens,
+  progress,
+  relPath,
+  tokensLabel,
+  tokensOf,
+  touch,
+  treeRows,
+} from './worktree'
 
 const agent = (over: Partial<AgentRow> = {}): AgentRow => ({
   id: 'a1',
@@ -13,6 +26,8 @@ const agent = (over: Partial<AgentRow> = {}): AgentRow => ({
   calls: 0,
   plan: [],
   slot: 1,
+  tokensIn: 0,
+  tokensOut: 0,
   ...over,
 })
 
@@ -147,4 +162,48 @@ test('progress: completato, avanzamento reale, stima dai tool call, nessun dato'
   expect(many.pct).toBeLessThanOrEqual(90)
 
   expect(progress(agent())).toEqual({ pct: null, isEstimate: true })
+})
+
+test('activeFiles: solo i file di agenti running, dal piu recente, al massimo max', async () => {
+  const running = [agent({ id: 'a1', status: 'running' })]
+  // Nessun agente running: niente file da mostrare.
+  expect(activeFiles([file('a.ts')], [agent({ status: 'completed' })])).toEqual({ shown: [], hidden: 0 })
+
+  // I file di un agente completato restano fuori.
+  const mixed = [file('old.ts', { agentIds: ['a2'], at: 9 }), file('new.ts', { agentIds: ['a1'], at: 1 })]
+  const agents = [...running, agent({ id: 'a2', status: 'completed' })]
+  expect(activeFiles(mixed, agents)).toEqual({ shown: [mixed[1]], hidden: 0 })
+
+  // Ordine per `at` decrescente.
+  const ordered = activeFiles([file('x.ts', { at: 1 }), file('y.ts', { at: 5 }), file('z.ts', { at: 3 })], running)
+  expect(ordered.shown.map(f => f.path)).toEqual(['y.ts', 'z.ts', 'x.ts'])
+
+  // 8 file attivi con max 6: 6 mostrati, 2 nascosti.
+  const many = Array.from({ length: 8 }, (_, i) => file(`f${i}.ts`, { at: i }))
+  const capped = activeFiles(many, running)
+  expect(capped.shown).toHaveLength(6)
+  expect(capped.hidden).toBe(2)
+  expect(capped.shown[0]?.path).toBe('f7.ts')
+})
+
+test('tokensOf: null senza dati, cache in scrittura conta, letture dalla cache no', async () => {
+  expect(tokensOf(undefined)).toEqual({ in: 0, out: 0 })
+  expect(tokensOf(null)).toEqual({ in: 0, out: 0 })
+  expect(
+    tokensOf({ input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 50, cache_read_input_tokens: 9999 }),
+  ).toEqual({ in: 150, out: 20 })
+})
+
+test('formatTokens: numeri interi, migliaia e milioni con virgola', async () => {
+  expect(formatTokens(0)).toBe('0')
+  expect(formatTokens(850)).toBe('850')
+  expect(formatTokens(12400)).toBe('12,4k')
+  expect(formatTokens(999)).toBe('999')
+  expect(formatTokens(1000)).toBe('1,0k')
+  expect(formatTokens(1_234_567)).toBe('1,2M')
+})
+
+test('tokensLabel: vuoto senza token, altrimenti in e out', async () => {
+  expect(tokensLabel(0, 0)).toBe('')
+  expect(tokensLabel(12400, 1200)).toBe('12,4k in · 1,2k out')
 })

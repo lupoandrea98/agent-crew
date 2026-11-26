@@ -177,3 +177,41 @@ export const treeRows = (tree: string[], files: FileTouch[], max = 40): TreeRow[
 }
 
 export const isAnyRunning = (agents: AgentRow[]) => agents.some(a => a.status === 'running')
+
+/**
+ * File della card Worktree chiusa: quelli toccati da un agente ancora in esecuzione, dal più recente,
+ * al massimo `max`; `hidden` conta quelli rimasti fuori.
+ */
+export const activeFiles = (
+  files: FileTouch[],
+  agents: AgentRow[],
+  max = 6,
+): { shown: FileTouch[]; hidden: number } => {
+  const running = new Set(agents.filter(a => a.status === 'running').map(a => a.id))
+  const live = files.filter(f => f.agentIds.some(id => running.has(id))).sort((a, b) => b.at - a.at)
+  return { shown: live.slice(0, max), hidden: Math.max(0, live.length - max) }
+}
+
+/** I conteggi di una risposta o di un turno come li riporta l'API (ModelUsage). */
+export type TokenCounts = {
+  input_tokens: number
+  output_tokens: number
+  cache_creation_input_tokens: number
+  cache_read_input_tokens?: number
+}
+
+/** Token in entrata (non in cache + scritti in cache; le letture dalla cache restano fuori) e in uscita. */
+export const tokensOf = (u?: TokenCounts | null): { in: number; out: number } =>
+  u ? { in: u.input_tokens + u.cache_creation_input_tokens, out: u.output_tokens } : { in: 0, out: 0 }
+
+/** 850, 12,4k, 1,2M: virgola decimale all'italiana. */
+export const formatTokens = (n: number): string => {
+  const one = (x: number) => x.toFixed(1).replace('.', ',')
+  if (n < 1000) return String(Math.max(0, Math.round(n)))
+  if (n < 999_950) return `${one(n / 1000)}k`
+  return `${one(n / 1_000_000)}M`
+}
+
+/** «12,4k in · 1,2k out», oppure '' se non c'è ancora niente da mostrare. */
+export const tokensLabel = (tokensIn: number, tokensOut: number): string =>
+  tokensIn + tokensOut > 0 ? `${formatTokens(tokensIn)} in · ${formatTokens(tokensOut)} out` : ''

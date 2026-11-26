@@ -2,6 +2,8 @@
 
 Pannello laterale per Claude Code in stile videogioco fantasy 8-bit che mostra il lavoro in corso: un eroe animato per il main agent (il mago, con cappello e bastone magico) e per ogni subagent (cavaliere, ladro, re, arciere, chierico, barbaro), con modello e barra di avanzamento, l'albero del worktree (richiudibile cliccando sul titolo) con i file toccati evidenziati e le card dei file modificati a lavoro concluso.
 
+Con la card Worktree chiusa si vedono solo i nomi dei file su cui lavorano gli agenti attivi, senza percorso. Ogni agente mostra i token in entrata e in uscita; la riga «Lavoro concluso» riporta il totale della richiesta (in entrata = non in cache + scritti in cache, le letture dalla cache sono escluse).
+
 Sopra la barra di scrittura c'è un HUD con tre barre:
     - **Vita** (rossa, finestra di utilizzo settimanale)
     - **Mana** (blu, finestra delle 5 ore) 

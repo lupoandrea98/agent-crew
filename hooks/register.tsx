@@ -9,6 +9,7 @@ import type { IconKind } from './icons'
 import { contextPct, hudBlocks, hudLayout, pickLimits } from './usage'
 import {
   IGNORED,
+  activeFiles,
   applyPlan,
   deletedTargets,
   diffLines,
@@ -17,6 +18,8 @@ import {
   lineCount,
   progress,
   relPath,
+  tokensLabel,
+  tokensOf,
   touch,
   treeRows,
 } from './worktree'
@@ -48,15 +51,18 @@ let terminalSeen = false
 let asciiSeen = false
 // Tiene vivo il conto alla rovescia dei reset anche a riposo.
 let usageTicker: { cancel: () => void } | undefined
+// Token già contati dai turn.step di ogni turno: a turn.complete si aggiunge solo ciò che manca.
+const stepTokens = new Map<string, { in: number; out: number }>()
 
 // Cambia il tag quando cambiano i campi di uno stato: scarta ciò che una versione precedente ha salvato.
-const agents = atom({ plugin: 'agent-crew', key: 'agents' } as const, [], { shape: 'agents-3' })
+const agents = atom({ plugin: 'agent-crew', key: 'agents' } as const, [], { shape: 'agents-4' })
 const files = atom({ plugin: 'agent-crew', key: 'files' } as const, [], { shape: 'files-1' })
 const tree = atom({ plugin: 'agent-crew', key: 'tree' } as const, [], { shape: 'tree-1' })
 const cwdAtom = atom({ plugin: 'agent-crew', key: 'cwd' } as const, '', { shape: 'cwd-1' })
 const limits = atom({ plugin: 'agent-crew', key: 'limits' } as const, [], { shape: 'limits-1' })
 const context = atom({ plugin: 'agent-crew', key: 'context' } as const, { percent: null }, { shape: 'context-1' })
-const worktreeOpen = atom({ plugin: 'agent-crew', key: 'worktreeOpen' } as const, true, { shape: 'worktree-open-1' })
+// Chiusa di default: si apre solo col pulsante, una nuova richiesta non la riapre.
+const worktreeOpen = atom({ plugin: 'agent-crew', key: 'worktreeOpen' } as const, false, { shape: 'worktree-open-2' })
 
 const blank = (
   id: string,
@@ -74,6 +80,8 @@ const blank = (
   calls: 0,
   plan: [],
   slot,
+  tokensIn: 0,
+  tokensOut: 0,
 })
 
 const mainRow = (model: string, status: AgentRow['status'] = 'idle'): AgentRow =>
@@ -321,7 +329,6 @@ export const register: Register = on => {
         return withMain(kept).map((a, i) => (a.id === MAIN ? mainRow(a.model, 'running') : { ...a, slot: i }))
       })
       await update($, files, () => [])
-      await update($, worktreeOpen, () => true)
       reloadTree($, await read($, cwdAtom))
     }
 
@@ -336,9 +343,18 @@ export const register: Register = on => {
   })
 
   on('turn.step', async function* ($, e, next) {
-    await update($, agents, patch(e.agentId ?? MAIN, () => ({ model: e.model })))
+    const id = e.agentId ?? MAIN
+    await update($, agents, patch(id, () => ({ model: e.model })))
+    const result = yield* next(e)
+    // Token di questa risposta, subito sulla riga dell'agente.
+    const t = tokensOf(result.usage)
+    if (t.in > 0 || t.out > 0) {
+      const seen = stepTokens.get(result.turnId) ?? { in: 0, out: 0 }
+      stepTokens.set(result.turnId, { in: seen.in + t.in, out: seen.out + t.out })
+      await update($, agents, patch(id, a => ({ tokensIn: a.tokensIn + t.in, tokensOut: a.tokensOut + t.out })))
+    }
 
-    return yield* next(e)
+    return result
   })
 
   on('tool.call', async ($, e, next) => {
@@ -405,8 +421,15 @@ export const register: Register = on => {
     const known = await read($, agents)
     const id = e.agentId && known.some(a => a.id === e.agentId) ? e.agentId : MAIN
     const refused = e.reason === 'refusal'
+    const total = tokensOf(e.usage)
+    const seen = stepTokens.get(e.turnId) ?? { in: 0, out: 0 }
+    stepTokens.delete(e.turnId)
+    const extraIn = Math.max(0, total.in - seen.in)
+    const extraOut = Math.max(0, total.out - seen.out)
     await update($, agents, patch(id, a => ({
       status: refused ? 'failed' : 'completed',
+      tokensIn: a.tokensIn + extraIn,
+      tokensOut: a.tokensOut + extraOut,
       plan: a.plan.map(() => 'completed' as const),
       done: a.plan.length > 0 ? a.plan.length : a.done,
       total: a.plan.length > 0 ? a.plan.length : a.total,
@@ -462,7 +485,7 @@ export const register: Register = on => {
           })}
           <Box flexDirection="column" flexGrow={1}>
             <Text bold color={agentColor(a)}>{a.label}</Text>
-            <Text dimColor>{a.model}</Text>
+            <Text dimColor>{[a.model, tokensLabel(a.tokensIn, a.tokensOut)].filter(Boolean).join(' · ')}</Text>
             <Box flexDirection="row" gap={1}>
               <Text color={a.status === 'completed' ? 'green' : 'cyan'}>{pixelBar(pct)}</Text>
               <Text>{pct === null ? '…' : `${isEstimate ? '~' : ''}${pct}%`}</Text>
@@ -490,6 +513,13 @@ export const register: Register = on => {
     }
     // Card chiusa mentre gli agenti lavorano: niente albero intero, solo i file che stanno toccando.
     const compactView = !isOpen && !finished
+    const compact = compactView ? activeFiles(touched, list) : undefined
+    const totalLabel = tokensLabel(
+      list.reduce((n, a) => n + a.tokensIn, 0),
+      list.reduce((n, a) => n + a.tokensOut, 0),
+    )
+    // Fine della riga «Lavoro concluso»: il totale dei token della richiesta, se c'è.
+    const tail = totalLabel ? ` · ${totalLabel}` : '.'
 
     const worktreeBox = (
       <Box flexDirection="column" borderStyle="round" paddingX={1}>
@@ -497,7 +527,16 @@ export const register: Register = on => {
           <Text bold>{isOpen ? '▾' : '▸'} Worktree</Text>
         </Button>
         {isOpen && treeRows(paths, touched).map(treeRow)}
-        {compactView && treeRows([], touched).map(treeRow)}
+        {compact?.shown.map(f => (
+          <Text
+            key={f.path}
+            color={colorOf(list, f.agentIds[f.agentIds.length - 1] ?? MAIN)}
+            bold={f.status === 'active'}
+          >
+            {f.status === 'active' ? '▶ ' : f.kind === 'delete' ? '✗ ' : '✓ '}{baseName(f.path)}
+          </Text>
+        ))}
+        {compact && compact.hidden > 0 && <Text dimColor>+{compact.hidden} altri</Text>}
       </Box>
     )
 
@@ -548,10 +587,10 @@ export const register: Register = on => {
         {list.filter(a => a.status !== 'idle').map(agentRow)}
         {worktreeBox}
         {finished && edited.length > 0 && (
-          <Text dimColor>Lavoro concluso: {edited.length} file toccati.</Text>
+          <Text dimColor>Lavoro concluso: {edited.length} file toccati{tail}</Text>
         )}
         {finished && edited.length === 0 && list.some(a => a.id === MAIN && (a.status === 'completed' || a.status === 'failed')) && (
-          <Text dimColor>Lavoro concluso: nessun file modificato.</Text>
+          <Text dimColor>Lavoro concluso: nessun file modificato{tail}</Text>
         )}
         {finished && edited.map(fileCard)}
       </Box>
