@@ -25,6 +25,12 @@ import {
 } from './worktree'
 
 const PANE = 'agent-crew'
+// Larghezza (celle) di una card agente nel pannello: sprite 8 + gap + barra 16 + percentuale.
+const AGENT_CARD_COLUMNS = 32
+// Altezza/larghezza (px CSS) dell'icona HUD sul desktop: da tarare sull'altezza riga di VS Code.
+const HUD_ICON_PX = 18
+// Colonne del pulsante Crew nell'HUD: etichetta '▾ Crew' + gap.
+const HUD_BUTTON_COLS = 8
 const MAIN = 'main'
 const COLORS = ['yellow', 'cyan', 'magenta', 'green', 'blue', 'red'] as const
 const PLAN_TOOLS = new Set(['TodoWrite', 'mcp__ccd_turn__update_plan'])
@@ -462,7 +468,7 @@ export const register: Register = on => {
     const agentRow = (a: AgentRow) => {
       const { pct, isEstimate } = progress(a)
       return (
-        <Box key={a.id} flexDirection="row" gap={1} alignItems="center">
+        <Box key={a.id} flexDirection="row" gap={1} alignItems="center" width={AGENT_CARD_COLUMNS}>
           {pixelArt(surface, {
             // Il frame interattivo serve solo all'animazione: a lavoro fermo basta un'immagine, che non cattura la rotella.
             // La chiave del Raster coincide con quella del blit del ticker.
@@ -483,9 +489,9 @@ export const register: Register = on => {
               </Box>
             ),
           })}
-          <Box flexDirection="column" flexGrow={1}>
-            <Text bold color={agentColor(a)}>{a.label}</Text>
-            <Text dimColor>{[a.model, tokensLabel(a.tokensIn, a.tokensOut)].filter(Boolean).join(' · ')}</Text>
+          <Box flexDirection="column" minWidth={0}>
+            <Text bold color={agentColor(a)} wrap="truncate-end">{a.label}</Text>
+            <Text dimColor wrap="truncate-end">{[a.model, tokensLabel(a.tokensIn, a.tokensOut)].filter(Boolean).join(' · ')}</Text>
             <Box flexDirection="row" gap={1}>
               <Text color={a.status === 'completed' ? 'green' : 'cyan'}>{pixelBar(pct)}</Text>
               <Text>{pct === null ? '…' : `${isEstimate ? '~' : ''}${pct}%`}</Text>
@@ -584,7 +590,9 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1} flexGrow={1}>
-        {list.filter(a => a.status !== 'idle').map(agentRow)}
+        <Box flexDirection="row" flexWrap="wrap" gap={1}>
+          {list.filter(a => a.status !== 'idle').map(agentRow)}
+        </Box>
         {worktreeBox}
         {finished && edited.length > 0 && (
           <Text dimColor>Lavoro concluso: {edited.length} file toccati{tail}</Text>
@@ -600,13 +608,21 @@ export const register: Register = on => {
   // HUD da videogioco nella fascia sopra il prompt: Vita (settimanale, con reset), Mana (5h, con reset), Vigore (contesto).
   // Barre piene = risorsa disponibile; dato mancante = n/d. Ogni blocco ha due righe (testo, barra): le tre barre stanno alla stessa altezza.
   // Terminale: barre a caratteri dimensionate da hudLayout. Desktop: barre di Box in percentuale, senza misure in celle.
+  // Se l'utente chiude il pannello dalla sua X, l'etichetta del pulsante Crew nell'HUD va aggiornata.
+  on('ui.close', async ($, e, next) => {
+    const r = await next(e)
+    if (e.id === PANE) await $.ui.invalidate('ui.render')
+    return r
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
 
     const surface = surfaceOf($, e)
     const { ui, isTerminal } = surface
-    const { Box, Text } = ui
+    const { Box, Text, Button } = ui
     const now = await $.clock.now()
+    const paneUp = (await $.ui.panes()).some((p: any) => p.id === PANE)
     const usage = await read($, limits)
     const ctxUsed = (await read($, context)).percent
 
@@ -615,7 +631,7 @@ export const register: Register = on => {
         key: `icon-${kind}`,
         svg: iconSvg(kind),
         alt: kind,
-        size: 16,
+        size: isTerminal ? 16 : HUD_ICON_PX,
         cells: iconCells(kind),
         columns: ICON_COLUMNS,
         rows: ICON_ROWS,
@@ -643,8 +659,23 @@ export const register: Register = on => {
 
     const blocks = hudBlocks(usage, ctxUsed, now)
     // Il layout sceglie etichette e countdown perche' tutto stia in una riga: se non entra, la fascia cede.
-    const lay = hudLayout(e.props.bodyColumns, blocks)
-    if (!lay.show) return next(e)
+    const lay = hudLayout((e.props.bodyColumns ?? 0) - HUD_BUTTON_COLS, blocks)
+    const toggle = (
+      <Button
+        key="crew-toggle"
+        plain
+        onPress={() => {
+          void (async () => {
+            if (paneUp) await $.ui.close({ id: PANE })
+            else await openPane($)
+            await $.ui.invalidate('ui.render')
+          })()
+        }}
+      >
+        <Text bold wrap="truncate-end">{paneUp ? '▾' : '▸'} Crew</Text>
+      </Button>
+    )
+    if (!lay.show) return <Box flexDirection="row" paddingTop={isTerminal ? 1 : 0}>{toggle}</Box>
 
     return (
       <Box
@@ -665,19 +696,25 @@ export const register: Register = on => {
             minWidth={isTerminal ? undefined : 0}
             width={isTerminal ? undefined : 0}
           >
-            {hudIcon(b.kind)}
+            {isTerminal && hudIcon(b.kind)}
             <Box flexDirection="column" flexGrow={isTerminal ? undefined : 1} minWidth={isTerminal ? undefined : 0}>
               <Box flexDirection="row" gap={1}>
                 {lay.showLabels && <Text dimColor wrap="truncate-end">{b.label}</Text>}
                 <Text bold color={b.alert} wrap="truncate-end">{b.pct}</Text>
                 {lay.showReset && b.reset && <Text dimColor wrap="truncate-end">{b.reset}</Text>}
               </Box>
-              {isTerminal
-                ? hudBar(b.left, lay.bar, b.alert, ICONS[b.kind].color)
-                : hudBarBoxes(b.left, b.alert, ICONS[b.kind].track)}
+              {isTerminal ? (
+                hudBar(b.left, lay.bar, b.alert, ICONS[b.kind].color)
+              ) : (
+                <Box flexDirection="row" alignItems="center" gap={1}>
+                  {hudIcon(b.kind)}
+                  <Box flexGrow={1} minWidth={0}>{hudBarBoxes(b.left, b.alert, ICONS[b.kind].track)}</Box>
+                </Box>
+              )}
             </Box>
           </Box>
         ))}
+        {toggle}
       </Box>
     )
   })

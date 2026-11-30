@@ -30,6 +30,7 @@ test('il pannello disegna agenti, worktree e card su terminale e desktop', async
   // Nulla sta sotto la mod: questi hook fanno la parte dell'engine.
   on('command.register', () => ({ value: { command: 'crew' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.panes', () => ({ value: [] }) as any)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   // Nella cartella c'è solo old.ts: gone.ts risulta eliminato.
   on('fs.list', () => ({ value: [{ name: 'old.ts', kind: 'file' }] }) as any)
@@ -75,6 +76,10 @@ test('il pannello disegna agenti, worktree e card su terminale e desktop', async
     expect(s.props.isInteractive).toBe(String(s.props.alt).endsWith('running'))
     expect(s.props.height).toBe(32)
   }
+  // Gli agenti stanno affiancati in un Box con a capo.
+  const wrap = (await running.findAll({ type: 'Box' })).find(b => b.props.flexWrap === 'wrap')
+  expect(wrap).toBeDefined()
+  expect((await running.findAll({ type: 'Box' })).filter(b => b.props.width === 32).length).toBe(2)
   await running.unmount()
 
   await ev.turn.complete({ turnId: 's1', agentId: 'a1', answer: '' })
@@ -145,6 +150,7 @@ test('il pannello disegna agenti, worktree e card su terminale e desktop', async
   expect(await hudTerm.find({ type: 'Text', text: /Vita/ })).toBeDefined()
   expect(await hudTerm.find({ type: 'Text', text: /Mana/ })).toBeDefined()
   expect(await hudTerm.find({ type: 'Text', text: /Vigore/ })).toBeDefined()
+  expect(await hudTerm.find({ type: 'Text', text: /▸ Crew/ })).toBeDefined()
   expect(await hudTerm.find({ type: 'Text', text: /75%/ })).toBeDefined()
   expect(await hudTerm.find({ type: 'Text', text: /60%/ })).toBeDefined()
   expect(await hudTerm.find({ type: 'Text', text: /90%/ })).toBeDefined()
@@ -157,6 +163,7 @@ test('il pannello disegna agenti, worktree e card su terminale e desktop', async
 
   const hudDesk = await $.ui.mount({ ...band, surface: 'desktop' } as any)
   expect((await hudDesk.findAll({ type: 'Svg' })).length).toBe(3)
+  expect(await hudDesk.find({ type: 'Text', text: /▸ Crew/ })).toBeDefined()
   expect((await hudDesk.findAll({ type: 'Box' })).some(b => b.props.paddingTop === 1)).toBe(false)
   expect(await hudDesk.find({ type: 'Raster' })).toBeUndefined()
   // Desktop: nessuna barra a caratteri, ma Box colorati con larghezza in percentuale (piena) e flexGrow (traccia).
@@ -178,16 +185,16 @@ test('il pannello disegna agenti, worktree e card su terminale e desktop', async
       (await m.find({ type: 'Text', text: /^Vigore$/ })) !== undefined,
     ]
     const bars = await fullBars(m)
-    const hudTexts = (await m.findAll({ type: 'Text' })).filter(t => t.props.wrap !== undefined || bars.length > 0)
+    const hudTexts = (await m.findAll({ type: 'Text' })).filter(t => (t.props.wrap !== undefined || bars.length > 0) && !/Crew|sondaggio/.test(String(t.props.text ?? t.text ?? '')))
     const allTruncate = hudTexts.every(t => t.props.wrap === 'truncate-end')
     await m.unmount()
     return { present, bars: bars.length, allTruncate }
   }
   expect(await labelsAt(80)).toMatchObject({ present: [true, true, true], bars: 3, allTruncate: true })
-  // A 80 colonne le tre barre sono uguali: (80 - 3*5 - 2*2) / 3 = 20.
+  // A 80 colonne le tre barre sono uguali: (80 - 8 - 3*5 - 2*2) / 3 = 17.
   const wideHud = await $.ui.mount({ ...band, props: { ...band.props, bodyColumns: 80 }, surface: 'terminal' } as any)
   expect(await wideHud.find({ type: 'Text', text: /^Mana$/ })).toBeDefined()
-  expect((await wideHud.findAll({ type: 'Text', text: /^[█░]{20}$/ })).length).toBe(3)
+  expect((await wideHud.findAll({ type: 'Text', text: /^[█░]{17}$/ })).length).toBe(3)
   await wideHud.unmount()
   expect(await labelsAt(55)).toMatchObject({ present: [false, false, false], bars: 3, allTruncate: true })
   expect(await labelsAt(45)).toMatchObject({ present: [false, false, false], bars: 3, allTruncate: true })
